@@ -1,0 +1,40 @@
+# DermaMNIST (dermatoscopy, 7 classes, RGB, heavily imbalanced) at 28 px.
+# The majority class is about two thirds of the data, so accuracy alone says little;
+# watch NLL and the reliability diagrams.
+name: dermamnist_28
+seed: 0
+output_dir: runs
+
+data:
+  name: dermamnist
+  size: 28
+  root: ~/.medmnist
+  random_crop: true
+  hflip: true
+  vflip: true
+
+model:
+  arch: resnet18
+  stem: auto
+  head_dropout: 0.2
+  stage_dropout: 0.05
+
+train:
+  epochs: 40
+  batch_size: 128
+  lr: 0.05
+  warmup_epochs: 1
+  momentum: 0.9
+  weight_decay: 0.0005
+  amp: true
+
+shift:
+  corruptions: [gaussian_blur, gaussian_noise, contrast, jpeg]
+  severities: [1, 2, 3, 4, 5]
+  seed: 0
+
+eval:
+  n_bins: 15
+  mc_samples: 20
+  batch_size: 512
+  reliability_severity: 3

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trustworthy-medmnist"
+version = "0.1.0"
+description = "Calibration of medical image classifiers under synthetic distribution shift (MedMNIST)"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "Rand Mansour" }]
+dependencies = [
+    "torch>=2.3",
+    "torchvision>=0.18",
+    "medmnist>=3.0",
+    "numpy",
+    "pandas",
+    "matplotlib>=3.5",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["trustmed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,10 @@
+# Kaggle and Colab already ship torch, torchvision, numpy, pandas, matplotlib and
+# pyyaml; there the notebook only installs medmnist.
+torch>=2.3
+torchvision>=0.18
+medmnist>=3.0
+numpy
+pandas
+matplotlib>=3.5
+pyyaml
+pytest

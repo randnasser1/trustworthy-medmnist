@@ -1,0 +1,23 @@
+# Tiny run that exercises every stage (download, training, temperature scaling,
+# MC dropout, all four corruptions, every figure) in a few minutes on a laptop
+# CPU. The numbers it produces mean nothing: use it to check the pipeline.
+name: smoke
+seed: 0
+output_dir: runs
+
+data:
+  name: bloodmnist
+  size: 28
+  train_subset: 256
+  eval_subset: 128
+
+train:
+  epochs: 1
+  batch_size: 64
+
+shift:
+  severities: [2, 5]
+
+eval:
+  mc_samples: 2
+  reliability_severity: 5

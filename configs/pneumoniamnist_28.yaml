@@ -1,0 +1,38 @@
+# PneumoniaMNIST (paediatric chest X-ray, normal vs pneumonia, grayscale) at 28 px.
+name: pneumoniamnist_28
+seed: 0
+output_dir: runs
+
+data:
+  name: pneumoniamnist
+  size: 28
+  root: ~/.medmnist
+  random_crop: true
+  hflip: false      # chest X-rays have a fixed left/right orientation
+  vflip: false
+
+model:
+  arch: resnet18
+  stem: auto
+  head_dropout: 0.2
+  stage_dropout: 0.05
+
+train:
+  epochs: 40
+  batch_size: 128
+  lr: 0.05
+  warmup_epochs: 1
+  momentum: 0.9
+  weight_decay: 0.0005
+  amp: true
+
+shift:
+  corruptions: [gaussian_blur, gaussian_noise, contrast, jpeg]
+  severities: [1, 2, 3, 4, 5]
+  seed: 0
+
+eval:
+  n_bins: 15
+  mc_samples: 20
+  batch_size: 512
+  reliability_severity: 3

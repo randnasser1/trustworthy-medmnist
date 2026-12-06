@@ -1,0 +1,39 @@
+# Default experiment: BloodMNIST (blood-cell microscopy, 8 classes, RGB) at 28 px.
+# About 17k images; a full run fits comfortably in one Kaggle GPU session.
+name: bloodmnist_28
+seed: 0
+output_dir: runs
+
+data:
+  name: bloodmnist
+  size: 28
+  root: ~/.medmnist
+  random_crop: true
+  hflip: true       # cell images have no left/right meaning
+  vflip: true
+
+model:
+  arch: resnet18
+  stem: auto        # 3x3 stem without max-pool at 28 px
+  head_dropout: 0.2
+  stage_dropout: 0.05
+
+train:
+  epochs: 30
+  batch_size: 128
+  lr: 0.05
+  warmup_epochs: 1
+  momentum: 0.9
+  weight_decay: 0.0005
+  amp: true
+
+shift:
+  corruptions: [gaussian_blur, gaussian_noise, contrast, jpeg]
+  severities: [1, 2, 3, 4, 5]
+  seed: 0
+
+eval:
+  n_bins: 15
+  mc_samples: 20
+  batch_size: 512
+  reliability_severity: 3
