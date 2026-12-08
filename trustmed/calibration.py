@@ -1,8 +1,11 @@
-"""Calibration metrics and temperature scaling.
+"""Calibration, selective-prediction and detection metrics, and temperature scaling.
 
 Metrics work on predicted probabilities (N x K numpy arrays), not logits, so
-that MC dropout, whose output is an average of softmax samples, is scored by
-the same code as the single-pass models.
+that MC dropout and deep ensembles, whose outputs are averages of softmax
+samples, are scored by the same code as the single-pass models. Every
+uncertainty score here is the top-class probability (maximum softmax
+probability, Hendrycks & Gimpel 2017), so the methods are compared on the
+quality of their probabilities alone.
 """
 
 from __future__ import annotations
@@ -77,6 +80,66 @@ def ece(probs: np.ndarray, labels: np.ndarray, n_bins: int = 15, strategy: str =
     return reliability_bins(probs, labels, n_bins, strategy).ece
 
 
+def _average_ranks(x: np.ndarray) -> np.ndarray:
+    """1-based ranks; tied values share the average of their ranks."""
+    _, inverse, counts = np.unique(x, return_inverse=True, return_counts=True)
+    last = np.cumsum(counts)
+    return (last - (counts - 1) / 2.0)[inverse]
+
+
+def auroc(positive: np.ndarray, negative: np.ndarray) -> float:
+    """Area under the ROC curve for scores where positives should score higher.
+
+    Equals P(score of a random positive > score of a random negative), ties
+    counting one half (the Mann-Whitney U statistic). NaN if either set is empty.
+    """
+    positive = np.asarray(positive, dtype=np.float64).ravel()
+    negative = np.asarray(negative, dtype=np.float64).ravel()
+    n_pos, n_neg = len(positive), len(negative)
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    ranks = _average_ranks(np.concatenate([positive, negative]))
+    return float((ranks[:n_pos].sum() - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
+
+
+def misclassification_auroc(probs: np.ndarray, labels: np.ndarray) -> float:
+    """How well confidence separates correct from wrong predictions (0.5 = not at all)."""
+    conf = probs.max(1)
+    correct = probs.argmax(1) == labels
+    return auroc(conf[correct], conf[~correct])
+
+
+def ood_auroc(in_dist_probs: np.ndarray, ood_probs: np.ndarray) -> float:
+    """How well confidence separates in-distribution inputs (higher) from out-of-distribution ones."""
+    return auroc(in_dist_probs.max(1), ood_probs.max(1))
+
+
+def risk_coverage(probs: np.ndarray, labels: np.ndarray) -> tuple:
+    """Selective prediction: answer the most confident fraction, refer the rest.
+
+    Returns (coverage, risk): after sorting by confidence, the k-th point keeps
+    the k most confident predictions; risk is their error rate.
+    """
+    conf = probs.max(1)
+    errors = (probs.argmax(1) != labels).astype(np.float64)
+    order = np.argsort(-conf, kind="stable")
+    k = np.arange(1, len(labels) + 1)
+    return k / len(labels), np.cumsum(errors[order]) / k
+
+
+def aurc(probs: np.ndarray, labels: np.ndarray) -> float:
+    """Area under the risk-coverage curve (lower is better; Geifman et al. 2019)."""
+    return float(risk_coverage(probs, labels)[1].mean())
+
+
+def selective_accuracy(probs: np.ndarray, labels: np.ndarray, coverage: float) -> float:
+    """Accuracy on the ``coverage`` fraction of predictions with the highest confidence."""
+    if not 0 < coverage <= 1:
+        raise ValueError(f"coverage must be in (0, 1], got {coverage}")
+    keep = max(1, int(np.ceil(coverage * len(labels))))
+    return 1.0 - float(risk_coverage(probs, labels)[1][keep - 1])
+
+
 def summarize(probs: np.ndarray, labels: np.ndarray, n_bins: int = 15) -> dict:
     return {
         "accuracy": accuracy(probs, labels),
@@ -85,6 +148,10 @@ def summarize(probs: np.ndarray, labels: np.ndarray, n_bins: int = 15) -> dict:
         "nll": nll(probs, labels),
         "brier": brier(probs, labels),
         "mean_confidence": float(probs.max(1).mean()),
+        "misclf_auroc": misclassification_auroc(probs, labels),
+        "aurc": aurc(probs, labels),
+        "acc_cov90": selective_accuracy(probs, labels, 0.9),
+        "acc_cov80": selective_accuracy(probs, labels, 0.8),
     }
 
 

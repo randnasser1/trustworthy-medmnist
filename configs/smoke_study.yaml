@@ -1,0 +1,23 @@
+# A miniature of full_study.yaml for checking the sweep and report on a laptop
+# CPU in a few minutes. The numbers mean nothing.
+output_dir: runs/smoke_study
+report_dir: runs/smoke_study_report
+seeds: [0, 1]
+set:
+  - save_model=false
+  - data.train_subset=256
+  - data.eval_subset=128
+  - train.epochs=1
+  - train.batch_size=64
+  - shift.severities=[3]
+  - eval.mc_samples=2
+gradcam_seed: 0
+
+recipes:
+  vit: [model.arch=vit, train.optimizer=adamw, train.lr=0.001, train.weight_decay=0.05]
+  color_jitter: [data.color_jitter=0.4]
+
+experiments:
+  - {group: bloodmnist_28_resnet18, config: bloodmnist_28.yaml}
+  - {group: bloodmnist_28_resnet18_jitter, config: bloodmnist_28.yaml, recipe: color_jitter}
+  - {group: bloodmnist_28_vit, config: bloodmnist_28.yaml, recipe: vit}

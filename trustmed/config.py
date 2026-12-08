@@ -25,23 +25,30 @@ class DataConfig:
     random_crop: bool = True  # pad by size // 8 (reflect), then crop back
     hflip: bool = True  # turn off when left/right carries meaning (X-ray, CT)
     vflip: bool = False
+    color_jitter: float = 0.0  # s > 0: brightness and contrast factors drawn from U(1-s, 1+s) per image
 
 
 @dataclass
 class ModelConfig:
-    arch: str = "resnet18"
-    stem: str = "auto"  # "small" (3x3 conv, no max-pool), "imagenet", or "auto" (small if size <= 32)
+    arch: str = "resnet18"  # "resnet18" or "vit"
+    stem: str = "auto"  # ResNet: "small" (3x3 conv, no max-pool), "imagenet", or "auto" (small if size <= 32)
     head_dropout: float = 0.2  # dropout on pooled features, before the classifier
-    stage_dropout: float = 0.05  # dropout after each residual stage
+    stage_dropout: float = 0.05  # ResNet: after each residual stage; ViT: inside each transformer block
+    vit_patch: int = 4  # ViT patch size in pixels (must divide the image size)
+    vit_dim: int = 192
+    vit_depth: int = 6
+    vit_heads: int = 3
+    vit_mlp_ratio: float = 2.0
 
 
 @dataclass
 class TrainConfig:
+    optimizer: str = "sgd"  # "sgd" (Nesterov momentum) or "adamw"
     epochs: int = 30
     batch_size: int = 128
     lr: float = 0.05
     warmup_epochs: float = 1.0  # linear warmup, then cosine decay to zero
-    momentum: float = 0.9
+    momentum: float = 0.9  # SGD only
     weight_decay: float = 5e-4
     amp: bool = True  # mixed precision, CUDA only
 
@@ -49,7 +56,7 @@ class TrainConfig:
 @dataclass
 class ShiftConfig:
     corruptions: List[str] = field(
-        default_factory=lambda: ["gaussian_blur", "gaussian_noise", "contrast", "jpeg"]
+        default_factory=lambda: ["gaussian_blur", "gaussian_noise", "contrast", "jpeg", "low_resolution"]
     )
     severities: List[int] = field(default_factory=lambda: [1, 2, 3, 4, 5])
     seed: int = 0
@@ -61,6 +68,10 @@ class EvalConfig:
     mc_samples: int = 20
     batch_size: int = 512
     reliability_severity: int = 3  # severity shown in the shifted reliability diagrams
+    ood_dataset: Optional[str] = None  # another MedMNIST dataset whose test images serve as out-of-distribution inputs
+    gradcam: bool = False  # write Grad-CAM examples (ResNet only)
+    gradcam_corruption: str = "contrast"  # shifted condition shown next to clean in the Grad-CAM figure
+    gradcam_severity: int = 1
 
 
 @dataclass
@@ -68,6 +79,7 @@ class Config:
     name: str = "bloodmnist_28"
     seed: int = 0
     output_dir: str = "runs"
+    save_model: bool = True  # keep model.pt (about 45 MB for ResNet-18)
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)

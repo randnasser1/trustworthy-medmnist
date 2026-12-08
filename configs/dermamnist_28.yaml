@@ -29,7 +29,7 @@ train:
   amp: true
 
 shift:
-  corruptions: [gaussian_blur, gaussian_noise, contrast, jpeg]
+  corruptions: [gaussian_blur, gaussian_noise, contrast, jpeg, low_resolution]
   severities: [1, 2, 3, 4, 5]
   seed: 0
 
@@ -38,3 +38,4 @@ eval:
   mc_samples: 20
   batch_size: 512
   reliability_severity: 3
+  ood_dataset: bloodmnist   # blood-cell images as out-of-distribution inputs

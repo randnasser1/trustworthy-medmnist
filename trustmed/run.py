@@ -4,8 +4,10 @@
     python -m trustmed.run --config configs/bloodmnist_28.yaml --set train.epochs=50 data.size=64
     python -m trustmed.run --config configs/bloodmnist_28.yaml --eval-only   # reuse model.pt
 
-Everything lands in runs/<name>/: config.yaml, model.pt, history.csv,
-temperature.json, results.csv, predictions.npz and figures/*.png.
+Everything lands in runs/<name>/: config.yaml, model.pt (unless
+save_model=false), history.csv, temperature.json, results.csv, predictions.npz
+and figures/*.png; with eval.ood_dataset set, also ood.json and
+ood_predictions.npz; with eval.gradcam, figures/gradcam.png.
 """
 
 from __future__ import annotations
@@ -15,21 +17,25 @@ import json
 from typing import Callable, Optional, Sequence
 
 import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
 
 from .config import Config, load_config, save_config
-from .data import MedMNISTData, load_medmnist
+from .corruptions import CORRUPTION_LABELS, corrupt
+from .data import MedMNISTData, load_medmnist, load_ood_images
 from .evaluate import (
     calibrate_temperature,
     clean_table,
+    evaluate_ood,
     evaluate_under_shift,
     save_predictions,
     shift_table,
 )
-from .models import build_model
-from .plots import make_figures, plot_training_curves, save_figure
+from .explain import grad_cam, pick_examples
+from .models import ResNet18, build_model
+from .plots import make_figures, plot_gradcam, plot_training_curves, save_figure
 from .train import train_model
 from .utils import pick_device, seed_everything
 
@@ -43,6 +49,36 @@ def describe(data: MedMNISTData) -> str:
         + ", ".join(f"{name} {n:,}" for name, n in zip(data.class_names, counts)),
     ]
     return "\n".join(lines)
+
+
+def _short(name: str) -> str:
+    return name.split("(")[0].strip()[:16]
+
+
+def gradcam_figure(
+    model: ResNet18, data: MedMNISTData, cfg: Config, device: torch.device, n: int = 4
+) -> plt.Figure:
+    """Grad-CAM for random correct and the most confidently wrong predictions,
+    on the clean test set and on one corrupted version of it."""
+    conditions = [("clean", 0), (cfg.eval.gradcam_corruption, cfg.eval.gradcam_severity)]
+    labels_all = data.test.labels.numpy()
+    sections = []
+    for corruption, severity in conditions:
+        images = corrupt(data.test.images, corruption, severity, seed=cfg.shift.seed)
+        _, probs = grad_cam(model, images, device)
+        picks = pick_examples(probs, labels_all, n=n, seed=cfg.seed)
+        label = "Clean" if severity == 0 else f"{CORRUPTION_LABELS[corruption]} s{severity}"
+        for kind, idx in picks.items():
+            if len(idx) == 0:
+                continue
+            idx_t = torch.as_tensor(idx)
+            maps, p = grad_cam(model, images[idx_t], device)
+            captions = [
+                f"true {_short(data.class_names[t])}\npred {_short(data.class_names[q.argmax()])} {q.max():.0%}"
+                for t, q in zip(labels_all[idx], p)
+            ]
+            sections.append((f"{label}\n{kind}", images[idx_t], maps, captions))
+    return plot_gradcam(sections)
 
 
 def run_experiment(
@@ -66,7 +102,8 @@ def run_experiment(
     else:
         history = train_model(model, data, cfg, device, log)
         history.to_csv(out / "history.csv", index=False)
-        torch.save(model.state_dict(), checkpoint)
+        if cfg.save_model:
+            torch.save(model.state_dict(), checkpoint)
         save_figure(plot_training_curves(history), out / "figures" / "training_curves.png")
 
     calibration = calibrate_temperature(model, data.val, cfg, device)
@@ -89,6 +126,25 @@ def run_experiment(
         n_bins=cfg.eval.n_bins, reliability_severity=cfg.eval.reliability_severity,
         seed=cfg.shift.seed,
     )
+
+    if cfg.eval.ood_dataset:
+        ood_images = load_ood_images(cfg.data, cfg.eval.ood_dataset, data.n_channels, cfg.seed)
+        scores, ood_probs = evaluate_ood(
+            model, ood_images, predictions, calibration["temperature"], cfg, device
+        )
+        (out / "ood.json").write_text(
+            json.dumps({"dataset": cfg.eval.ood_dataset, "auroc": scores}, indent=2)
+        )
+        np.savez_compressed(out / "ood_predictions.npz", **ood_probs)
+        log(
+            f"OOD AUROC vs {cfg.eval.ood_dataset} ({len(ood_images):,} images): "
+            + ", ".join(f"{m} {v:.4f}" for m, v in scores.items())
+        )
+
+    if cfg.eval.gradcam and isinstance(model, ResNet18):
+        fig = gradcam_figure(model, data, cfg, device)
+        save_figure(fig, out / "figures" / "gradcam.png")
+        plt.close(fig)
 
     log("\nClean test set:\n" + clean_table(results).to_string(float_format="{:.4f}".format))
     log(

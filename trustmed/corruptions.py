@@ -3,9 +3,12 @@
 The corruption types follow ImageNet-C / CIFAR-10-C (Hendrycks & Dietterich,
 2019): Gaussian blur, Gaussian noise, contrast loss and JPEG compression stand
 in for focus problems, sensor noise, exposure differences and lossy storage.
-Severity parameters are adapted to MedMNIST's small images. Blur is defined at
-28 px and scaled with image size so it means the same optical blur at every
-resolution. Noise, contrast and JPEG act per pixel and are not scaled.
+Low resolution (downsample, then upsample back) stands in for a lower-resolution
+scanner or camera. Severity parameters are adapted to MedMNIST's small images.
+Blur is defined at 28 px and scaled with image size so it means the same
+optical blur at every resolution; low resolution is a fraction of the side
+length, so it is scale-free too. Noise, contrast and JPEG act per pixel and are
+not scaled.
 
 All functions take and return uint8 tensors (N x C x H x W), so a corrupted
 test set goes through exactly the same input pipeline as the clean one.
@@ -18,6 +21,7 @@ import math
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from PIL import Image
 from torchvision.transforms.functional import gaussian_blur
 
@@ -26,12 +30,14 @@ SEVERITY_PARAMS = {
     "gaussian_noise": (0.04, 0.08, 0.12, 0.16, 0.20),  # std on the [0, 1] scale
     "contrast": (0.75, 0.5, 0.4, 0.3, 0.15),  # scale factor around the image mean
     "jpeg": (75, 50, 30, 20, 10),  # JPEG quality
+    "low_resolution": (0.75, 0.6, 0.5, 0.4, 0.3),  # fraction of the side length kept
 }
 PARAM_DESCRIPTIONS = {
     "gaussian_blur": "blur sigma, pixels at 28 px (scaled with image size)",
     "gaussian_noise": "noise standard deviation, intensities in [0, 1]",
     "contrast": "contrast factor around each image's mean",
     "jpeg": "JPEG quality (lower = more compression)",
+    "low_resolution": "side length kept before upsampling back (fraction)",
 }
 CORRUPTIONS = tuple(SEVERITY_PARAMS)
 CORRUPTION_LABELS = {
@@ -40,6 +46,7 @@ CORRUPTION_LABELS = {
     "gaussian_noise": "Gaussian noise",
     "contrast": "Contrast",
     "jpeg": "JPEG",
+    "low_resolution": "Low resolution",
 }
 
 
@@ -56,6 +63,14 @@ def _noise(x: torch.Tensor, std: float, generator: torch.Generator) -> torch.Ten
 def _contrast(x: torch.Tensor, factor: float) -> torch.Tensor:
     mean = x.mean(dim=(2, 3), keepdim=True)
     return (x - mean) * factor + mean
+
+
+def _low_resolution(x: torch.Tensor, fraction: float) -> torch.Tensor:
+    """Area-downsample to ``fraction`` of the side length, then bilinear-upsample back."""
+    h, w = x.shape[-2:]
+    small = (max(1, round(h * fraction)), max(1, round(w * fraction)))
+    x = F.interpolate(x, size=small, mode="area")
+    return F.interpolate(x, size=(h, w), mode="bilinear", align_corners=False)
 
 
 def _jpeg(images: torch.Tensor, quality: int) -> torch.Tensor:
@@ -101,6 +116,8 @@ def corrupt(
             x = _blur(x, param)
         elif name == "gaussian_noise":
             x = _noise(x, param, generator)
+        elif name == "low_resolution":
+            x = _low_resolution(x, param)
         else:
             x = _contrast(x, param)
         out[start : start + chunk_size] = (x.clamp(0, 1) * 255).round().to(torch.uint8)

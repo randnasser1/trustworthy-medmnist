@@ -8,6 +8,7 @@ time, which matters on Kaggle's 4 CPU cores.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
@@ -73,7 +74,6 @@ def load_medmnist(cfg: DataConfig, seed: int = 0) -> MedMNISTData:
     root = Path(cfg.root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
 
-    generator = torch.Generator().manual_seed(seed)
     splits = {}
     for name in ("train", "val", "test"):
         ds = dataset_cls(split=name, download=(name == "train"), size=cfg.size, root=str(root))
@@ -81,10 +81,33 @@ def load_medmnist(cfg: DataConfig, seed: int = 0) -> MedMNISTData:
         images = images.unsqueeze(1) if images.ndim == 3 else images.permute(0, 3, 1, 2)
         labels = torch.from_numpy(ds.labels.reshape(-1).astype(np.int64))
         cap = cfg.train_subset if name == "train" else cfg.eval_subset
+        # The training subset follows the run's seed; the evaluation subsets are
+        # fixed, so runs with different seeds are scored on the same images.
+        generator = torch.Generator().manual_seed(seed if name == "train" else 0)
         splits[name] = _subset(Split(images.contiguous(), labels), cap, generator)
 
     class_names = [info["label"][str(i)] for i in range(len(info["label"]))]
     return MedMNISTData(flag, cfg.size, info["task"], class_names, **splits)
+
+
+def match_channels(images: torch.Tensor, n_channels: int) -> torch.Tensor:
+    """Grey -> RGB by repetition, RGB -> grey by channel mean (uint8 in, uint8 out)."""
+    c = images.shape[1]
+    if c == n_channels:
+        return images
+    if c == 1:
+        return images.expand(-1, n_channels, -1, -1).contiguous()
+    if n_channels == 1:
+        return images.float().mean(1, keepdim=True).round().to(torch.uint8)
+    raise ValueError(f"Cannot convert {c}-channel images to {n_channels} channels")
+
+
+def load_ood_images(cfg: DataConfig, name: str, n_channels: int, seed: int = 0) -> torch.Tensor:
+    """Test images of another MedMNIST dataset, at the same size and channel count as the model's."""
+    if name.lower() == cfg.name.lower():
+        raise ValueError("The out-of-distribution dataset must differ from the training dataset")
+    other = load_medmnist(dataclasses.replace(cfg, name=name), seed)
+    return match_channels(other.test.images, n_channels)
 
 
 def iterate_batches(
@@ -108,9 +131,19 @@ def to_float(images: torch.Tensor, device: torch.device) -> torch.Tensor:
 
 
 def augment_batch(
-    x: torch.Tensor, random_crop: bool = True, hflip: bool = True, vflip: bool = False
+    x: torch.Tensor,
+    random_crop: bool = True,
+    hflip: bool = True,
+    vflip: bool = False,
+    color_jitter: float = 0.0,
 ) -> torch.Tensor:
-    """Per-sample random crop (reflect-padded by size // 8) and flips, on any device."""
+    """Per-sample random crop (reflect-padded by size // 8), flips and, if
+    ``color_jitter`` > 0, brightness and contrast jitter, on any device.
+
+    Contrast jitter scales each channel around its own mean, the same operation
+    as the contrast corruption, so a jitter strength s covers contrast factors
+    down to 1 - s.
+    """
     n, c, h, w = x.shape
     if random_crop:
         pad = max(1, h // 8)
@@ -128,4 +161,11 @@ def augment_batch(
     if vflip:
         flip = torch.rand(n, device=x.device) < 0.5
         x = torch.where(flip[:, None, None, None], x.flip(-2), x)
+    if color_jitter > 0:
+        lo, hi = 1.0 - color_jitter, 1.0 + color_jitter
+        brightness = torch.empty(n, 1, 1, 1, device=x.device).uniform_(lo, hi)
+        contrast = torch.empty(n, 1, 1, 1, device=x.device).uniform_(lo, hi)
+        x = x * brightness
+        mean = x.mean(dim=(2, 3), keepdim=True)
+        x = ((x - mean) * contrast + mean).clamp(0.0, 1.0)
     return x

@@ -1,5 +1,6 @@
-"""ResNet-18 with dropout layers, so one trained network gives both a
-deterministic prediction (dropout off) and MC dropout samples (dropout on)."""
+"""ResNet-18 and a small ViT, both with dropout layers, so one trained network
+gives both a deterministic prediction (dropout off) and MC dropout samples
+(dropout on)."""
 
 from __future__ import annotations
 
@@ -53,9 +54,64 @@ class ResNet18(nn.Module):
         return self.fc(self.head_dropout(self.features(x)))
 
 
+class ViT(nn.Module):
+    """A small Vision Transformer (torchvision's implementation), trained from scratch.
+
+    At 28 px with 4 px patches the image becomes 49 tokens plus a class token.
+    ``block_dropout`` is applied after the embedding, after attention and inside
+    each MLP, which is where MC dropout samples come from; ``head_dropout`` acts
+    on the class token before the classifier, as in the ResNet.
+    """
+
+    def __init__(
+        self,
+        n_classes: int,
+        in_channels: int,
+        image_size: int,
+        patch_size: int = 4,
+        dim: int = 192,
+        depth: int = 6,
+        heads: int = 3,
+        mlp_ratio: float = 2.0,
+        block_dropout: float = 0.05,
+        head_dropout: float = 0.2,
+    ) -> None:
+        super().__init__()
+        if image_size % patch_size:
+            raise ValueError(f"Patch size {patch_size} must divide the image size {image_size}")
+        vit = torchvision.models.VisionTransformer(
+            image_size=image_size,
+            patch_size=patch_size,
+            num_layers=depth,
+            num_heads=heads,
+            hidden_dim=dim,
+            mlp_dim=int(dim * mlp_ratio),
+            dropout=block_dropout,
+            attention_dropout=0.0,
+            num_classes=n_classes,
+        )
+        if in_channels != 3:
+            vit.conv_proj = nn.Conv2d(in_channels, dim, kernel_size=patch_size, stride=patch_size)
+        vit.heads = nn.Identity()  # forward() now returns the final class-token features
+        self.vit = vit
+        self.head_dropout = nn.Dropout(head_dropout)
+        self.fc = nn.Linear(dim, n_classes)
+
+    def features(self, x: torch.Tensor) -> torch.Tensor:
+        return self.vit((x - 0.5) / 0.5)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc(self.head_dropout(self.features(x)))
+
+
 def build_model(cfg: ModelConfig, n_classes: int, in_channels: int, image_size: int) -> nn.Module:
+    if cfg.arch == "vit":
+        return ViT(
+            n_classes, in_channels, image_size, cfg.vit_patch, cfg.vit_dim, cfg.vit_depth,
+            cfg.vit_heads, cfg.vit_mlp_ratio, cfg.stage_dropout, cfg.head_dropout,
+        )
     if cfg.arch != "resnet18":
-        raise ValueError(f"Unknown arch {cfg.arch!r}; only resnet18 is implemented so far")
+        raise ValueError(f"Unknown arch {cfg.arch!r}; options: resnet18, vit")
     if cfg.stem not in ("auto", "small", "imagenet"):
         raise ValueError(f"model.stem must be auto, small or imagenet, got {cfg.stem!r}")
     small = image_size <= 32 if cfg.stem == "auto" else cfg.stem == "small"

@@ -22,8 +22,9 @@ def train_model(
     device: torch.device,
     log: Callable[[str], None] = print,
 ) -> pd.DataFrame:
-    """SGD + Nesterov momentum, linear warmup then cosine decay, cross-entropy.
-    Returns per-epoch history; ``lr`` is the learning rate at the start of the epoch.
+    """SGD with Nesterov momentum (ResNet) or AdamW (ViT), linear warmup then
+    cosine decay, cross-entropy. Returns per-epoch history; ``lr`` is the
+    learning rate at the start of the epoch.
 
     No label smoothing, mixup or early stopping: each of those changes
     calibration on its own, and the point here is to measure the plain model.
@@ -32,9 +33,15 @@ def train_model(
     if len(data.train) < tc.batch_size:
         raise ValueError(f"Training set ({len(data.train)}) is smaller than one batch ({tc.batch_size})")
 
-    optimizer = torch.optim.SGD(
-        model.parameters(), lr=tc.lr, momentum=tc.momentum, nesterov=True, weight_decay=tc.weight_decay
-    )
+    if tc.optimizer == "sgd":
+        optimizer = torch.optim.SGD(
+            model.parameters(), lr=tc.lr, momentum=tc.momentum, nesterov=True,
+            weight_decay=tc.weight_decay,
+        )
+    elif tc.optimizer == "adamw":
+        optimizer = torch.optim.AdamW(model.parameters(), lr=tc.lr, weight_decay=tc.weight_decay)
+    else:
+        raise ValueError(f"train.optimizer must be sgd or adamw, got {tc.optimizer!r}")
     steps_per_epoch = len(data.train) // tc.batch_size
     total_steps = tc.epochs * steps_per_epoch
     warmup_steps = max(1, min(int(tc.warmup_epochs * steps_per_epoch), total_steps))
@@ -66,7 +73,9 @@ def train_model(
         for images, labels in iterate_batches(
             data.train, tc.batch_size, shuffle=True, drop_last=True, generator=generator
         ):
-            x = augment_batch(to_float(images, device), dc.random_crop, dc.hflip, dc.vflip)
+            x = augment_batch(
+                to_float(images, device), dc.random_crop, dc.hflip, dc.vflip, dc.color_jitter
+            )
             y = labels.to(device, non_blocking=True)
             with autocast():
                 logits = model(x)
@@ -80,7 +89,7 @@ def train_model(
             correct += (logits.argmax(1) == y).sum()
             seen += len(y)
 
-        val_logits = predict_logits(model, data.val.images, device, cfg.eval.batch_size)
+        val_logits = predict_logits(model, data.val.images, device, cfg.eval.batch_size, tc.amp)
         row = {
             "epoch": epoch,
             "lr": lr,

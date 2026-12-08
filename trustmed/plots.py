@@ -1,7 +1,9 @@
-"""Figures: reliability diagrams, metrics vs. severity, corruption examples, training curves.
+"""Figures: reliability diagrams, metrics vs. severity, corruption examples,
+training curves, risk-coverage curves, model comparisons and Grad-CAM.
 
-One style throughout. The three methods always keep the same colour and
-marker (colour follows the method, never its position in a plot), and every
+One style throughout. Each method always keeps the same colour and marker
+(colour follows the method, never its position in a plot), model variants use
+three further palette slots so they never borrow a method's colour, and every
 multi-series figure has a legend, so nothing depends on colour alone.
 """
 
@@ -20,20 +22,27 @@ from matplotlib.ticker import LogLocator, MaxNLocator, NullLocator, PercentForma
 
 from .calibration import accuracy, reliability_bins
 from .corruptions import CORRUPTION_LABELS, corrupt
-from .evaluate import METHOD_LABELS, METHODS, Predictions
+from .evaluate import ALL_METHODS, METHOD_LABELS, METHODS, Predictions
 
 INK = "#191919"
 INK_2 = "#666666"
 GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
 NEUTRAL = "#9c9c9c"
-BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+BLUE, ORANGE, AQUA, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
+MAGENTA, GREEN, VIOLET = "#ee7fac", "#008a17", "#6a4ce2"
 
 METHOD_STYLE = {
     "baseline": {"color": BLUE, "marker": "o"},
     "temperature_scaling": {"color": ORANGE, "marker": "s"},
     "mc_dropout": {"color": AQUA, "marker": "^"},
+    "deep_ensemble": {"color": YELLOW, "marker": "D"},
 }
+VARIANT_STYLES = [  # model variants, in plotting order
+    {"color": VIOLET, "marker": "o"},
+    {"color": GREEN, "marker": "s"},
+    {"color": MAGENTA, "marker": "^"},
+]
 METRIC_LABELS = {
     "accuracy": "Accuracy",
     "ece": "ECE",
@@ -41,8 +50,17 @@ METRIC_LABELS = {
     "nll": "NLL",
     "brier": "Brier score",
     "mean_confidence": "Mean confidence",
+    "misclf_auroc": "Error-detection AUROC",
+    "aurc": "AURC",
+    "acc_cov90": "Accuracy at 90% coverage",
+    "acc_cov80": "Accuracy at 80% coverage",
+    "ood_auroc": "OOD AUROC",
 }
-PERCENT_METRICS = {"accuracy", "ece", "ece_equal_mass", "mean_confidence"}
+PERCENT_METRICS = {
+    "accuracy", "ece", "ece_equal_mass", "mean_confidence", "misclf_auroc", "aurc",
+    "acc_cov90", "acc_cov80", "ood_auroc",
+}
+_MARKS = {"markersize": 6, "markeredgecolor": "white", "markeredgewidth": 1.5}
 
 STYLE = {
     "figure.facecolor": "white",
@@ -302,3 +320,180 @@ def make_figures(
         paths[name] = save_figure(fig, fig_dir / f"{name}.png")
         plt.close(fig)
     return paths
+
+
+def _severity_axis(ax, severities: Sequence[int]) -> None:
+    ax.set_xticks(list(severities))
+    ax.set_xticklabels(["clean" if s == 0 else str(s) for s in severities])
+
+
+def plot_severity_summary(
+    summary: pd.DataFrame,
+    metrics: Sequence[str] = ("accuracy", "ece", "misclf_auroc", "acc_cov90"),
+    methods: Sequence[str] = ALL_METHODS,
+    title: Optional[str] = None,
+) -> plt.Figure:
+    """One panel per metric, averaged over corruption types, against severity.
+
+    ``summary`` has columns severity, method, ``<metric>_mean`` and
+    ``<metric>_std`` (std over seeds; NaN for the ensemble, which is one model
+    per group). The band is plus or minus one standard deviation.
+    """
+    methods = [m for m in methods if m in set(summary.method)]
+    severities = sorted(summary.severity.unique())
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, len(metrics), figsize=(3.0 * len(metrics), 2.7), squeeze=False)
+        for ax, metric in zip(axes[0], metrics):
+            for method in methods:
+                d = summary[summary.method == method].sort_values("severity")
+                style = METHOD_STYLE[method]
+                ax.plot(d.severity, d[f"{metric}_mean"], label=METHOD_LABELS[method], **style, **_MARKS)
+                std = d[f"{metric}_std"]
+                if std.notna().any():
+                    ax.fill_between(
+                        d.severity, d[f"{metric}_mean"] - std, d[f"{metric}_mean"] + std,
+                        color=style["color"], alpha=0.15, linewidth=0,
+                    )
+            _severity_axis(ax, severities)
+            ax.set_title(METRIC_LABELS.get(metric, metric), loc="left")
+            ax.set_xlabel("Severity")
+            if metric in PERCENT_METRICS:
+                ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+        handles, labels = axes[0, 0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(methods))
+        fig.tight_layout()
+        note = "Averaged over corruption types. Bands: \u00b11 standard deviation over seeds."
+        if title:
+            note = f"{title}. {note}"
+        if "accuracy" in metrics and {"baseline", "temperature_scaling"} <= set(methods):
+            note += "\nTemperature scaling does not change the predicted class, so its accuracy line lies on the softmax's."
+        fig.text(0.5, -0.01, note, ha="center", va="top", fontsize=8, color=INK_2)
+    return fig
+
+
+def plot_risk_coverage(
+    curves: Dict[str, Dict[str, Tuple[np.ndarray, np.ndarray]]],
+    methods: Sequence[str] = ALL_METHODS,
+) -> plt.Figure:
+    """Selective prediction: error rate among the predictions kept, against the
+    fraction kept. ``curves`` maps a panel title to {method: (coverage, risk)}."""
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, len(curves), figsize=(3.6 * len(curves), 2.9), squeeze=False)
+        for ax, (panel, by_method) in zip(axes[0], curves.items()):
+            for method in [m for m in methods if m in by_method]:
+                coverage, risk = by_method[method]
+                style = METHOD_STYLE[method]
+                every = max(1, len(coverage) // 6)
+                ax.plot(
+                    coverage, risk, color=style["color"], marker=style["marker"],
+                    markevery=slice(every // 2, None, every), label=METHOD_LABELS[method], **_MARKS,
+                )
+            ax.set_title(panel, loc="left")
+            ax.set_xlabel("Coverage (fraction not referred)")
+            ax.set_xlim(0, 1)
+            ax.set_ylim(bottom=0)
+            ax.xaxis.set_major_formatter(PercentFormatter(1.0))
+            ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+        axes[0, 0].set_ylabel("Error rate on kept predictions")
+        handles, labels = axes[0, 0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(handles))
+        fig.tight_layout()
+    return fig
+
+
+def plot_variant_comparison(
+    table: pd.DataFrame,
+    variants: Sequence[str],
+    metrics: Sequence[str] = ("accuracy", "ece"),
+) -> plt.Figure:
+    """Rows are metrics, columns corruption types; one line per model variant.
+
+    ``table`` has columns variant, corruption, severity, ``<metric>_mean`` and
+    ``<metric>_std``; the clean test set is corruption "clean", severity 0.
+    """
+    corruptions = [c for c in table.corruption.unique() if c != "clean"]
+    severities = sorted(table.severity.unique())
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(
+            len(metrics), len(corruptions), figsize=(2.6 * len(corruptions), 2.3 * len(metrics)),
+            sharex=True, sharey="row", squeeze=False,
+        )
+        for i, metric in enumerate(metrics):
+            for j, corruption in enumerate(corruptions):
+                ax = axes[i, j]
+                for variant, style in zip(variants, VARIANT_STYLES):
+                    v = table[table.variant == variant]
+                    d = v[v.corruption.isin(["clean", corruption])].sort_values("severity")
+                    ax.plot(d.severity, d[f"{metric}_mean"], label=variant, **style, **_MARKS)
+                    std = d[f"{metric}_std"]
+                    if std.notna().any():
+                        ax.fill_between(
+                            d.severity, d[f"{metric}_mean"] - std, d[f"{metric}_mean"] + std,
+                            color=style["color"], alpha=0.15, linewidth=0,
+                        )
+                _severity_axis(ax, severities)
+                if metric in PERCENT_METRICS:
+                    ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+                if i == 0:
+                    ax.set_title(CORRUPTION_LABELS.get(corruption, corruption), loc="left")
+                if j == 0:
+                    ax.set_ylabel(METRIC_LABELS.get(metric, metric))
+                if i == len(metrics) - 1:
+                    ax.set_xlabel("Severity")
+        handles, labels = axes[0, 0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(variants))
+        fig.tight_layout()
+        fig.text(
+            0.5, -0.01, "Softmax outputs. Bands: \u00b11 standard deviation over seeds.",
+            ha="center", va="top", fontsize=8, color=INK_2,
+        )
+    return fig
+
+
+def _show_image(ax, image: torch.Tensor) -> None:
+    if image.shape[0] == 1:
+        ax.imshow(image[0].numpy(), cmap="gray", vmin=0, vmax=255, interpolation="nearest")
+    else:
+        ax.imshow(image.permute(1, 2, 0).numpy(), interpolation="nearest")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+
+def plot_gradcam(
+    sections: Sequence[Tuple[str, torch.Tensor, np.ndarray, Sequence[str]]],
+) -> plt.Figure:
+    """Each section is (title, images uint8 k x C x H x W, maps k x H x W, captions).
+
+    Every example shows the input, then the input with the Grad-CAM map as an
+    orange overlay whose opacity rises with the map's value.
+    """
+    n_cols = 2 * max(len(images) for _, images, _, _ in sections)
+    overlay_rgb = np.array([int(ORANGE[i : i + 2], 16) / 255 for i in (1, 3, 5)])
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(
+            len(sections), n_cols, figsize=(1.25 * n_cols, 1.75 * len(sections)), squeeze=False
+        )
+        for r, (title, images, maps, captions) in enumerate(sections):
+            for ax in axes[r]:
+                ax.axis("off")
+            for k in range(len(images)):
+                ax_img, ax_cam = axes[r, 2 * k], axes[r, 2 * k + 1]
+                ax_img.axis("on")
+                ax_cam.axis("on")
+                _show_image(ax_img, images[k])
+                _show_image(ax_cam, images[k])
+                rgba = np.zeros(maps[k].shape + (4,))
+                rgba[..., :3] = overlay_rgb
+                rgba[..., 3] = 0.8 * maps[k]
+                ax_cam.imshow(rgba, interpolation="bilinear")
+                ax_img.set_title(captions[k], fontsize=7, loc="left", color=INK_2)
+            axes[r, 0].set_ylabel(title, fontsize=8)
+        fig.tight_layout()
+        fig.text(
+            0.5, -0.01,
+            "Each pair: input, then Grad-CAM for the predicted class (orange = higher weight).",
+            ha="center", va="top", fontsize=8, color=INK_2,
+        )
+    return fig
