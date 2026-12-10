@@ -6,59 +6,104 @@ This repository trains a ResNet-18 and a small ViT on [MedMNIST](https://medmnis
 
 ## Results
 
-### First run: BloodMNIST, 28 px
+The full study ([`configs/full_study.yaml`](configs/full_study.yaml)) has not run yet. It covers three datasets, ResNet-18 and ViT, three seeds each, deep ensembles, OOD detection and Grad-CAM, and its results will replace this section. The results here come from two runs of the single-run notebook on BloodMNIST at 28 px.
 
-These numbers come from the first version of the pipeline (commit `49ba56c`): four corruptions, no OOD test, one seed (seed 0). The full study ([`configs/full_study.yaml`](configs/full_study.yaml)) adds a fifth corruption, three seeds per setup, deep ensembles, a ViT and the detection metrics; its results will replace this section.
+### Two single-seed runs: BloodMNIST, 28 px
 
-The ResNet-18 was trained from scratch for 30 epochs on a Kaggle T4, which took 2.4 minutes. Evaluating all 21 test conditions (clean, plus 4 corruptions at 5 severities) took 6 more minutes. The executed notebook, with every output, is [results/bloodmnist_28/kaggle_t4_run.ipynb](results/bloodmnist_28/kaggle_t4_run.ipynb).
+Both runs train a ResNet-18 from scratch for 30 epochs with seed 0.
+
+| Run | Hardware | Code version | Test conditions | Time | Outputs |
+|---|---|---|---|---|---|
+| CPU run, 2026-12-10 | Kaggle CPU, no GPU | Current: five corruptions, plus error-detection and selective-prediction metrics | 26 | 3.1 h training, 5.7 h evaluation | [results/bloodmnist_28_cpu/](results/bloodmnist_28_cpu/) |
+| T4 run, 2026-12-08 | Kaggle T4 GPU | First version (commit `49ba56c`): four corruptions | 21 | 2.4 min training, 6 min evaluation | [results/bloodmnist_28/](results/bloodmnist_28/) |
+
+The seed is the same, but CPU and GPU arithmetic differ, so the two runs ended up with different weights. Comparing them gives a first look at how much results vary from run to run. It does not replace the three seeds of the full study. Tables and figures come from the CPU run unless marked otherwise.
 
 BloodMNIST has 8 blood-cell classes, split into 11,959 training, 1,712 validation and 3,421 test images.
 
 **Clean test set**
 
-| Method | Accuracy | ECE | ECE (equal-mass bins) | NLL | Brier |
-|---|---:|---:|---:|---:|---:|
-| Softmax | 97.5% | 0.66% | 0.52% | 0.085 | 0.039 |
-| Temperature scaling (*T* = 1.08) | 97.5% | 0.52% | 0.33% | 0.084 | 0.039 |
-| MC dropout (20 passes) | 97.5% | 0.42% | 0.35% | 0.083 | 0.039 |
+| Method | Accuracy | ECE | ECE (equal-mass bins) | NLL | Brier | Error-detection AUROC | Accuracy at 90% coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Softmax | 97.3% | 0.78% | 0.69% | 0.086 | 0.041 | 0.951 | 99.6% |
+| Temperature scaling (*T* = 1.12) | 97.3% | 0.49% | 0.38% | 0.085 | 0.041 | 0.950 | 99.6% |
+| MC dropout (20 passes) | 97.3% | 0.49% | 0.51% | 0.084 | 0.040 | 0.953 | 99.6% |
+
+Error-detection AUROC measures how well confidence separates the model's wrong predictions from its right ones: 0.5 is chance and 1.0 is perfect. Accuracy at 90% coverage is the accuracy on the 90% of test images the model is most confident about, as if the other 10% were referred to a doctor.
 
 For reference, the [MedMNIST v2 benchmark](https://medmnist.com/) lists 95.8% test accuracy for ResNet-18 at 28 px on BloodMNIST. The training recipe here is different (augmentation, SGD with cosine decay, dropout), so the two numbers are not a controlled comparison.
 
-**Under shift, averaged over the four corruptions**
+**Under shift, averaged over the five corruptions**
 
-| Severity | Accuracy | ECE: softmax | ECE: TS | ECE: MC dropout | NLL: softmax | NLL: TS | NLL: MC dropout |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| clean | 97.5% | 0.7% | 0.5% | 0.4% | 0.08 | 0.08 | 0.08 |
-| 1 | 83.5% | 12.8% | 12.4% | 12.1% | 1.19 | 1.11 | 1.11 |
-| 2 | 67.7% | 26.1% | 25.5% | 25.3% | 3.02 | 2.80 | 2.82 |
-| 3 | 56.8% | 35.6% | 34.9% | 34.6% | 4.32 | 4.00 | 4.07 |
-| 4 | 44.8% | 45.9% | 45.2% | 44.5% | 6.45 | 5.98 | 6.08 |
-| 5 | 31.3% | 59.7% | 59.0% | 58.4% | 9.21 | 8.60 | 8.70 |
+| Severity | Accuracy | Mean confidence | ECE: softmax | ECE: TS | ECE: MC dropout | NLL: softmax | NLL: TS | NLL: MC dropout |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| clean | 97.3% | 98.0% | 0.8% | 0.5% | 0.5% | 0.09 | 0.08 | 0.08 |
+| 1 | 83.5% | 95.8% | 12.4% | 11.8% | 11.7% | 1.16 | 1.05 | 1.09 |
+| 2 | 69.2% | 92.8% | 23.6% | 22.6% | 22.4% | 2.69 | 2.42 | 2.53 |
+| 3 | 61.7% | 91.3% | 29.7% | 28.5% | 28.4% | 3.64 | 3.26 | 3.44 |
+| 4 | 49.2% | 89.4% | 40.3% | 39.0% | 39.0% | 5.43 | 4.87 | 5.16 |
+| 5 | 34.6% | 89.0% | 54.4% | 53.0% | 53.1% | 7.90 | 7.16 | 7.52 |
 
-The accuracy column is the softmax model's. Temperature scaling leaves accuracy unchanged, and MC dropout stays within 0.4 points of it at every severity.
+The accuracy and confidence columns are for the plain softmax. Temperature scaling does not change accuracy, and MC dropout stays within 0.6 points of the softmax at every severity.
 
-**Accuracy by corruption (softmax)**
+**Does confidence flag the model's mistakes?** (softmax, averaged over the five corruptions)
+
+| Severity | Error-detection AUROC | Accuracy, all images | Accuracy at 90% coverage | Accuracy at 80% coverage |
+|---|---:|---:|---:|---:|
+| clean | 0.951 | 97.3% | 99.6% | 99.8% |
+| 1 | 0.869 | 83.5% | 86.6% | 88.3% |
+| 2 | 0.829 | 69.2% | 72.9% | 76.1% |
+| 3 | 0.775 | 61.7% | 64.7% | 67.1% |
+| 4 | 0.701 | 49.2% | 51.6% | 54.4% |
+| 5 | 0.623 | 34.6% | 36.1% | 37.7% |
+
+**Accuracy by corruption** (softmax)
 
 | Corruption | Severity 1 | 2 | 3 | 4 | 5 |
 |---|---:|---:|---:|---:|---:|
-| Gaussian blur | 93.1% | 81.5% | 73.0% | 61.5% | 51.9% |
-| Gaussian noise | 95.8% | 80.3% | 42.4% | 20.6% | 12.1% |
-| Contrast | 47.8% | 22.7% | 21.3% | 18.2% | 15.0% |
-| JPEG | 97.1% | 86.2% | 90.7% | 78.8% | 46.3% |
+| Gaussian blur | 93.3% | 82.0% | 73.7% | 63.4% | 54.8% |
+| Gaussian noise | 95.6% | 80.5% | 49.4% | 29.3% | 12.3% |
+| Contrast | 47.3% | 22.4% | 20.2% | 16.5% | 12.2% |
+| JPEG | 97.2% | 87.1% | 91.1% | 77.8% | 46.6% |
+| Low resolution | 84.2% | 74.2% | 74.3% | 58.9% | 47.3% |
 
-![Accuracy, ECE and NLL against corruption severity for each corruption and method](results/bloodmnist_28/figures/metrics_vs_severity.png)
+**Error-detection AUROC by corruption** (softmax)
 
-<img src="results/bloodmnist_28/figures/reliability_shift.png" width="640" alt="Reliability diagrams for the clean test set and each corruption at severity 3, for the softmax, temperature scaling and MC dropout">
+| Corruption | Severity 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| Gaussian blur | 0.92 | 0.83 | 0.76 | 0.75 | 0.76 |
+| Gaussian noise | 0.93 | 0.86 | 0.78 | 0.67 | 0.62 |
+| Contrast | 0.69 | 0.82 | 0.68 | 0.55 | 0.46 |
+| JPEG | 0.95 | 0.87 | 0.90 | 0.77 | 0.55 |
+| Low resolution | 0.85 | 0.76 | 0.77 | 0.76 | 0.73 |
 
-**What this run shows**
+![Accuracy, ECE and NLL against corruption severity for each corruption and method](results/bloodmnist_28_cpu/figures/metrics_vs_severity.png)
 
-1. **On clean data the model is already well calibrated, so there is little to fix.** ECE is 0.66%. The fitted temperature is 1.08: temperature scaling lowers ECE by 0.14 points and MC dropout by 0.24 points.
-2. **Under shift, accuracy falls much faster than confidence.** At severity 3, mean accuracy is 56.8% and mean ECE is 35.6%. In the reliability diagrams at that severity, the fullest bin for every corruption is still the top one (confidence above 93%). For contrast, accuracy in that bin is only about 20%.
-3. **Neither temperature scaling nor MC dropout fixes this.** Averaged over the corruptions, temperature scaling lowers ECE by 0.4–0.8 points and MC dropout by 0.8–1.4 points, while ECE itself is 13–60%. Both cut NLL by 5.5–7.4%. This agrees with Ovadia et al. (2019): calibration fitted on in-distribution validation data does not carry over to shifted data.
-4. **The model is far more sensitive to contrast than to the other corruptions.** Lowering contrast by 25% (severity 1) drops accuracy from 97.5% to 47.8%. That corruption changes the pixels by about as much as the mildest Gaussian noise does: the root-mean-square change over the test images, with intensities in [0, 1], is 0.047 for contrast and 0.039 for noise. The noise costs only 1.7 points. Training used crops and flips only, with no colour or brightness augmentation. Whether adding that augmentation removes the sensitivity has not been tested.
-5. **JPEG accuracy does not fall steadily with severity.** Quality 50 gives 86.2% and quality 30 gives 90.7%, even though quality 30 changes the pixels more (RMS 0.040 against 0.035). So the type of artefact matters, not only its size. The cause has not been investigated.
+<img src="results/bloodmnist_28_cpu/figures/reliability_shift.png" width="640" alt="Reliability diagrams for the clean test set and each corruption at severity 3, for the softmax, temperature scaling and MC dropout">
 
-**Limits.** This is one seed, one dataset and one architecture. Temperature scaling and MC dropout differ by at most 1.4 ECE points, and seed-to-seed variation has not been measured, so this run does not show that one method is better than the other. DermaMNIST and PneumoniaMNIST have configs but have not been run yet.
+**The two runs side by side**
+
+| | T4 run | CPU run |
+|---|---:|---:|
+| Clean accuracy | 97.5% | 97.3% |
+| Clean ECE, softmax | 0.66% | 0.78% |
+| Fitted temperature | 1.08 | 1.12 |
+| Contrast severity 1, accuracy | 47.8% | 47.3% |
+| Mean accuracy over the four shared corruptions, severity 1 / 3 / 5 | 83.5% / 56.8% / 31.3% | 83.4% / 58.6% / 31.5% |
+| Mean softmax ECE over the four shared corruptions, severity 3 / 5 | 35.6% / 59.7% | 32.4% / 57.8% |
+| Method with the lowest shifted ECE | MC dropout at every severity | MC dropout at severities 1–3, temperature scaling at 4–5 |
+
+**What these runs show**
+
+1. **On clean data the model is already well calibrated, so there is little to fix.** ECE is 0.78% (0.66% in the T4 run). The fitted temperature is 1.12. Temperature scaling and MC dropout both bring ECE down to 0.49%.
+2. **Under shift, accuracy falls much faster than confidence.** At severity 3, mean accuracy is 61.7% while mean confidence is still 91.3%, so mean ECE is 29.7%. In the reliability diagrams at that severity, the fullest bin for every corruption is still the top one (confidence above 93%). Contrast is the worst case: at severity 3, 64.5% of the test images get a confidence above 93%, and only 26.2% of those are classified correctly.
+3. **Neither temperature scaling nor MC dropout fixes this.** Averaged over the corruptions, temperature scaling lowers ECE by 0.6–1.4 points and MC dropout by 0.7–1.3 points, while ECE itself is 12–54%. Temperature scaling cuts NLL by 9–10% and MC dropout by 5–6%. This agrees with Ovadia et al. (2019): calibration fitted on in-distribution validation data does not carry over to shifted data.
+4. **Confidence ranks the model's mistakes well on clean data, and worse as the shift grows.** On the clean test set the error-detection AUROC is 0.951. Referring the 10% of images with the lowest confidence raises accuracy on the rest from 97.3% to 99.6%. Averaged over the corruptions, AUROC falls to 0.775 at severity 3 and 0.623 at severity 5, and referring 20% of the images gains only 3–7 points. Contrast is again the extreme case. At severity 1 the AUROC is 0.69, and referring the least confident 20% lifts accuracy only from 47.3% to 51.5%. At severity 5 the AUROC is 0.46, below chance: a randomly chosen wrong prediction is more likely than not to carry higher confidence than a randomly chosen right one.
+5. **The contrast weakness reproduces.** Lowering contrast by 25% (severity 1) drops accuracy to 47.3%, against 47.8% in the T4 run. That corruption changes the pixels about as much as the mildest Gaussian noise does: the root-mean-square change over the test images, with intensities in [0, 1], is 0.047 for contrast and 0.039 for noise. The noise costs only 1.7 points. Training used crops and flips only. The full study adds a colour-jitter variant to test whether brightness and contrast augmentation removes the weakness.
+6. **Lowering resolution costs accuracy early.** Shrinking the 28 px images to 21 px and scaling them back up (severity 1) drops accuracy to 84.2%. Severities 2 and 3 (17 px and 14 px) give almost the same accuracy: 74.2% and 74.3%.
+7. **JPEG accuracy again does not fall steadily with severity.** Quality 50 gives 87.1% and quality 30 gives 91.1% (86.2% and 90.7% in the T4 run), even though quality 30 changes the pixels more (RMS 0.040 against 0.035). So the type of artefact matters, not only its size. The cause has not been investigated.
+
+**Limits.** These are two runs with one seed, on one dataset and one architecture. Mean ECE under shift differs between them by up to 3.2 points, and the ranking of temperature scaling against MC dropout changed between them, so they do not show that either method is better. OOD detection, deep ensembles, the ViT, DermaMNIST and PneumoniaMNIST are all part of the full study, which has not run yet.
 
 ## Quickstart
 
@@ -67,13 +112,13 @@ The accuracy column is the softmax model's. Temperature scaling leaves accuracy 
 [`notebooks/full_study.ipynb`](notebooks/full_study.ipynb) runs every experiment in [`configs/full_study.yaml`](configs/full_study.yaml): three datasets, ResNet-18 and ViT, colour jitter on BloodMNIST, three seeds each, then the aggregate report.
 
 1. Import the notebook as below, set **Accelerator** to **GPU T4** and turn **Internet** on.
-2. **Save Version → Save & Run All (Commit)**. It runs in the background; the estimated time is 1.5 to 2 hours (not yet measured).
+2. **Save Version → Save & Run All (Commit)**. It runs in the background; the estimated time on a T4 is 1.5 to 2 hours (not yet measured). It needs the GPU: on Kaggle's CPU a single BloodMNIST run took 8.9 hours, and the study has 21 runs.
 3. From the finished version's **Output** tab, download `trustmed_results.zip`. It holds every run's outputs and the `report/` folder.
 
 ### Kaggle: one run, step by step
 
 1. **Create → New notebook → File → Import notebook**, then upload [`notebooks/trustworthy_medmnist.ipynb`](notebooks/trustworthy_medmnist.ipynb) or paste its GitHub URL.
-2. In the notebook settings, set **Accelerator** to **GPU T4** and turn **Internet** on. Internet is needed to install `medmnist` and download the data.
+2. In the notebook settings, set **Accelerator** to **GPU T4** and turn **Internet** on. Internet is needed to install `medmnist` and download the data. Without a GPU the notebook still runs, but slowly: BloodMNIST took 8.9 hours on Kaggle's CPU.
 3. Choose **Run All**. Outputs are written to `/kaggle/working/runs/bloodmnist_28/`.
 
 The notebook clones this repository from GitHub. To run it before the repository is public, upload the repository folder as a private Kaggle dataset and attach it to the notebook; the setup cell looks for the code under `/kaggle/input` first.
@@ -162,11 +207,12 @@ configs/                  experiment configs and study plans (YAML)
 notebooks/
   trustworthy_medmnist.ipynb   one run, step by step
   full_study.ipynb             every experiment x 3 seeds, then the report
-results/bloodmnist_28/    executed Kaggle notebook and figures from the first run
+results/bloodmnist_28/    executed Kaggle notebook and figures from the T4 run
+results/bloodmnist_28_cpu/  metrics, log and figures from the CPU run
 trustmed/
   config.py               dataclass config, YAML loading, key=value overrides
   data.py                 MedMNIST loading, in-memory batching, GPU augmentation
-  corruptions.py          blur, noise, contrast, JPEG at five severities
+  corruptions.py          blur, noise, contrast, JPEG, low resolution at five severities
   models.py               ResNet-18 and small ViT with dropout; MC-dropout switch
   train.py                training loop (SGD or AdamW)
   calibration.py          ECE, reliability bins, NLL, Brier, AUROC, risk-coverage, temperature scaling
@@ -181,7 +227,7 @@ tests/                    unit tests (CPU, no download needed)
 
 ## Next steps
 
-- [x] Full run on BloodMNIST, with results in this README
+- [x] Two single-seed runs on BloodMNIST, with results in this README; the second also covers low resolution, error detection and selective accuracy
 - [x] Implemented, results pending the full-study run:
   - DermaMNIST and PneumoniaMNIST
   - 3 seeds per setup, with error bars

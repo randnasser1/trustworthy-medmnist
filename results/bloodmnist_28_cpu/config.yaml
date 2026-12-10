@@ -1,0 +1,56 @@
+name: bloodmnist_28
+seed: 0
+output_dir: runs
+save_model: true
+data:
+  name: bloodmnist
+  size: 28
+  root: ~/.medmnist
+  train_subset: null
+  eval_subset: null
+  random_crop: true
+  hflip: true
+  vflip: true
+  color_jitter: 0.0
+model:
+  arch: resnet18
+  stem: auto
+  head_dropout: 0.2
+  stage_dropout: 0.05
+  vit_patch: 4
+  vit_dim: 192
+  vit_depth: 6
+  vit_heads: 3
+  vit_mlp_ratio: 2.0
+train:
+  optimizer: sgd
+  epochs: 30
+  batch_size: 128
+  lr: 0.05
+  warmup_epochs: 1
+  momentum: 0.9
+  weight_decay: 0.0005
+  amp: true
+shift:
+  corruptions:
+  - gaussian_blur
+  - gaussian_noise
+  - contrast
+  - jpeg
+  - low_resolution
+  severities:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  seed: 0
+eval:
+  n_bins: 15
+  mc_samples: 20
+  batch_size: 512
+  reliability_severity: 3
+  ood_dataset: dermamnist
+  gradcam: false
+  gradcam_corruption: contrast
+  gradcam_severity: 1
